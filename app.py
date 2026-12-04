@@ -108,19 +108,27 @@ def _numero(df, coluna):
     return pd.to_numeric(df.get(coluna, 0), errors='coerce').fillna(0)
 
 
+def _ler_se_ativa(aba, arquivo, colunas):
+    if ABAS_ATIVAS[aba]:
+        return pd.read_excel(arquivo)
+    return pd.DataFrame(columns=colunas)
+
+
+def _mtime_se_ativa(aba, arquivo):
+    return arquivo.stat().st_mtime if ABAS_ATIVAS[aba] else 0
+
+
 @st.cache_data(max_entries=2)
 def load_data(mtime_vendas, mtime_meta_forn, mtime_meta_sup, mtime_meta_ger, mtime_meta_rca, mtime_pre_vencidos):
     
+    # Vendas e meta de fornecedor alimentam os cards e as abas Filiais/Fornecedores: sempre lidas.
     vendas = pd.read_excel(ARQ_VENDAS)
     meta_forn = pd.read_excel(ARQ_META_FORN, sheet_name=ABA_META_FORN)
-    meta_sup = pd.read_excel(ARQ_META_SUP)
-    meta_ger = pd.read_excel(ARQ_META_GER)
-    if ABA_RCA_ATIVA:
-        meta_rca = pd.read_excel(ARQ_META_RCA)
-    else:
-        meta_rca = pd.DataFrame(columns=['cod_filial', 'cod_rca', 'nm_rca', 'meta_rca'])
-
-    pre_vencidos = pd.read_excel(ARQ_PRE_VENCIDOS)
+    # As demais só são lidas se a aba que as usa estiver ativa (o arquivo pode nem existir).
+    meta_sup = _ler_se_ativa("supervisores", ARQ_META_SUP, ['cod_filial', 'cod_supervisor', 'supervisores', 'meta supervisão'])
+    meta_ger = _ler_se_ativa("gerentes", ARQ_META_GER, ['cod_filial', 'cod_gerente', 'gerente', 'meta gerente'])
+    meta_rca = _ler_se_ativa("rca", ARQ_META_RCA, ['cod_filial', 'cod_rca', 'nm_rca', 'meta_rca'])
+    pre_vencidos = _ler_se_ativa("produtos", ARQ_PRE_VENCIDOS, ['uf_filial', 'cod_prod'])
 
     for df in [vendas, meta_forn, meta_sup, meta_ger, meta_rca, pre_vencidos]:
         df.columns = [str(col).strip().lower() for col in df.columns]
@@ -368,10 +376,10 @@ def painel():
         vendas, meta_forn, meta_sup, meta_ger, meta_rca, pre_vencidos = load_data(
             mtime_vendas,
             ARQ_META_FORN.stat().st_mtime,
-            ARQ_META_SUP.stat().st_mtime,
-            ARQ_META_GER.stat().st_mtime,
-            ARQ_META_RCA.stat().st_mtime if ABA_RCA_ATIVA else 0,
-            ARQ_PRE_VENCIDOS.stat().st_mtime,
+            _mtime_se_ativa("supervisores", ARQ_META_SUP),
+            _mtime_se_ativa("gerentes", ARQ_META_GER),
+            _mtime_se_ativa("rca", ARQ_META_RCA),
+            _mtime_se_ativa("produtos", ARQ_PRE_VENCIDOS),
         )
         df_rca = apurar_rcas(vendas, meta_rca)
         df_filiais = apurar_filiais(vendas, meta_forn)
