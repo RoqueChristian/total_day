@@ -23,15 +23,32 @@ ABA_META_FORN = "Planilha1"
 ARQ_META_SUP = DATA_DIR / "meta_supervisor.xlsx"
 ARQ_META_GER = DATA_DIR / "meta_gerente.xlsx"
 ARQ_META_RCA = DATA_DIR / "meta_rca.xlsx"
-# Desligada: quando False, a aba some e meta_rca.xlsx não é lido
-ABA_RCA_ATIVA = False
+
+ARQ_PRE_VENCIDOS = DATA_DIR / "produtos_filial_pre_vencido.xlsx"
+ABAS_ATIVAS = {
+    "filiais": True,
+    "fornecedores": True,
+    "gerentes": False,
+    "supervisores": False,
+    "produtos": False,
+    "rca": False,
+}
+ROTULO_ABA = {
+    "filiais": ":material/storefront: Filiais",
+    "fornecedores": ":material/factory: Fornecedores",
+    "gerentes": ":material/supervisor_account: Gerentes",
+    "supervisores": ":material/groups: Supervisores",
+    "produtos": ":material/event_busy: Produtos a vencer",
+    "rca": ":material/badge: RCA",
+}
+ABA_RCA_ATIVA = ABAS_ATIVAS["rca"]
 
 TODAS = "Todas"
 OUTROS = "OUTROS"
 INTERVALO_ATUALIZACAO = 60
 ALTURA_CARD = 125
 
-# A meta é definida por praça; PI e MA agrupam duas filiais de venda cada.
+
 FILIAL_PARA_PRACA = {"2": "PI", "6": "PI", "4": "MA", "5": "MA"}
 ROTULO_PRACA = {
     "1": "CE 01",
@@ -43,9 +60,7 @@ ROTULO_PRACA = {
 }
 
 COLUNAS_VALOR = ['total_valor_pedido', 'total_valor_venda']
-# Aba de produtos próximos do vencimento: validade até esta data, inclusive
-VALIDADE_LIMITE = pd.Timestamp("2027-07-31")
-# Fornecedores cujas vendas não contam na apuração de gerentes (só nessa aba)
+
 FORNECEDORES_FORA_GERENTE = {"789429"}
 
 
@@ -66,7 +81,7 @@ def rotulo_praca(praca):
 
 
 def coluna_moeda(label):
-    # "localized" segue o idioma do navegador (pt-BR: 1.234,56); step fixa 2 casas
+    
     return st.column_config.NumberColumn(label, format="localized", step=0.01)
 
 
@@ -94,8 +109,8 @@ def _numero(df, coluna):
 
 
 @st.cache_data(max_entries=2)
-def load_data(mtime_vendas, mtime_meta_forn, mtime_meta_sup, mtime_meta_ger, mtime_meta_rca):
-    # Os mtimes só compõem a chave do cache: o Excel é relido apenas quando o arquivo muda.
+def load_data(mtime_vendas, mtime_meta_forn, mtime_meta_sup, mtime_meta_ger, mtime_meta_rca, mtime_pre_vencidos):
+    
     vendas = pd.read_excel(ARQ_VENDAS)
     meta_forn = pd.read_excel(ARQ_META_FORN, sheet_name=ABA_META_FORN)
     meta_sup = pd.read_excel(ARQ_META_SUP)
@@ -105,7 +120,9 @@ def load_data(mtime_vendas, mtime_meta_forn, mtime_meta_sup, mtime_meta_ger, mti
     else:
         meta_rca = pd.DataFrame(columns=['cod_filial', 'cod_rca', 'nm_rca', 'meta_rca'])
 
-    for df in [vendas, meta_forn, meta_sup, meta_ger, meta_rca]:
+    pre_vencidos = pd.read_excel(ARQ_PRE_VENCIDOS)
+
+    for df in [vendas, meta_forn, meta_sup, meta_ger, meta_rca, pre_vencidos]:
         df.columns = [str(col).strip().lower() for col in df.columns]
 
     vendas.rename(columns={'uf_filial': 'filial'}, inplace=True)
@@ -154,7 +171,14 @@ def load_data(mtime_vendas, mtime_meta_forn, mtime_meta_sup, mtime_meta_ger, mti
     meta_rca['nm_rca'] = meta_rca['nm_rca'].astype(str).str.strip()
     meta_rca['meta'] = _numero(meta_rca, 'meta')
 
-    return vendas, meta_forn, meta_sup, meta_ger, meta_rca
+    
+    filial_lista = _texto(pre_vencidos['uf_filial']).str.lstrip('0')
+    pre_vencidos = pd.DataFrame({
+        'praca': filial_lista.map(FILIAL_PARA_PRACA).fillna(filial_lista),
+        'cod_prod': _texto(pre_vencidos['cod_prod']),
+    }).drop_duplicates()
+
+    return vendas, meta_forn, meta_sup, meta_ger, meta_rca, pre_vencidos
 
 
 # -----------------------------------------------------------------------------
@@ -174,7 +198,7 @@ def _renomear_valores(df):
 
 
 def apurar_fornecedores(vendas, meta_forn):
-    # Fornecedor sem meta na praça cai em OUTROS daquela praça.
+    
     foco = meta_forn.loc[meta_forn['codfornec'] != OUTROS, ['praca', 'codfornec']].assign(foco=True)
     vendas = vendas.merge(foco, on=['praca', 'codfornec'], how='left')
     vendas['codfornec_apurado'] = np.where(vendas['foco'].notna(), vendas['codfornec'], OUTROS)
@@ -194,9 +218,9 @@ def apurar_fornecedores(vendas, meta_forn):
     return df.rename(columns={'grupo': 'Grupo', 'fornecedor': 'Fornecedor', 'codfornec': 'Cód. Forn'})
 
 
-def apurar_filiais(vendas, meta_sup):
-    # Meta da filial = soma das metas dos supervisores da praça
-    meta = meta_sup.groupby('praca')['meta'].sum()
+def apurar_filiais(vendas, meta_forn):
+    # Meta da filial = soma das metas dos fornecedores da praça (meta fornecedor filial.xlsx)
+    meta = meta_forn.groupby('praca')['meta'].sum()
     apurado = vendas.groupby('praca')[COLUNAS_VALOR].sum()
     df = pd.concat([meta, apurado], axis=1).fillna(0).reset_index()
     df = _atingimento(_renomear_valores(df))
@@ -216,7 +240,7 @@ def apurar_supervisores(vendas, meta_sup):
 
 
 def apurar_gerentes(vendas, meta_ger):
-    # Gerente vende em mais de uma filial: a apuração soma pelo código, e a filial é a do cadastro de meta.
+    
     vendas = vendas[~vendas['codfornec'].isin(FORNECEDORES_FORA_GERENTE)]
     apurado = vendas.groupby('cod_gerente')[COLUNAS_VALOR].sum().reset_index()
     df = meta_ger.merge(apurado, on='cod_gerente', how='left')
@@ -233,7 +257,7 @@ def apurar_gerentes(vendas, meta_ger):
 
 
 def apurar_rcas(vendas, meta_rca):
-    # Só RCAs com meta; como o gerente, soma o pedido de todas as filiais pelo código.
+    
     meta_rca = meta_rca[meta_rca['meta'] > 0]
     apurado = vendas.groupby('cod_rca')[COLUNAS_VALOR].sum().reset_index()
     df = meta_rca.merge(apurado, on='cod_rca', how='left')
@@ -243,9 +267,9 @@ def apurar_rcas(vendas, meta_rca):
     return df.rename(columns={'cod_rca': 'Cód. RCA', 'nm_rca': 'RCA'})
 
 
-def apurar_produtos_vencimento(vendas):
-    # Itens sem validade preenchida ficam de fora: não há como saber se estão perto de vencer.
-    proximos = vendas[vendas['data_validade'] <= VALIDADE_LIMITE]
+def apurar_produtos_vencimento(vendas, pre_vencidos):
+   
+    proximos = vendas.merge(pre_vencidos, on=['praca', 'cod_prod'])
     df = (
         proximos.groupby(['praca', 'cod_prod', 'nm_produto'])
         .agg(
@@ -314,11 +338,12 @@ def tabela(df, colunas, config_extra=None):
 
 def cards_kpi(df_filiais_view):
     pedido_total = df_filiais_view['Valor Pedido'].sum()
-    venda_total = df_filiais_view['Valor Venda'].sum()
+   
+    venda_total = max(df_filiais_view['Valor Venda'].sum(), 0)
     meta_total = df_filiais_view['Meta'].sum()
     pct = (pedido_total / meta_total) if meta_total > 0 else 0
 
-    # Altura fixa: só o card de atingimento tem delta, e sem isso ele fica mais alto que os demais
+    
     estilo_card = {"border": True, "height": ALTURA_CARD}
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Volume Pedido", format_moeda_br(pedido_total), **estilo_card)
@@ -340,16 +365,17 @@ def cards_kpi(df_filiais_view):
 def painel():
     try:
         mtime_vendas = ARQ_VENDAS.stat().st_mtime
-        vendas, meta_forn, meta_sup, meta_ger, meta_rca = load_data(
+        vendas, meta_forn, meta_sup, meta_ger, meta_rca, pre_vencidos = load_data(
             mtime_vendas,
             ARQ_META_FORN.stat().st_mtime,
             ARQ_META_SUP.stat().st_mtime,
             ARQ_META_GER.stat().st_mtime,
             ARQ_META_RCA.stat().st_mtime if ABA_RCA_ATIVA else 0,
+            ARQ_PRE_VENCIDOS.stat().st_mtime,
         )
         df_rca = apurar_rcas(vendas, meta_rca)
-        df_filiais = apurar_filiais(vendas, meta_sup)
-        df_prod = apurar_produtos_vencimento(vendas)
+        df_filiais = apurar_filiais(vendas, meta_forn)
+        df_prod = apurar_produtos_vencimento(vendas, pre_vencidos)
         df_forn = apurar_fornecedores(vendas, meta_forn)
         df_ger, pedido_ger_sem_meta = apurar_gerentes(vendas, meta_ger)
         df_sup = apurar_supervisores(vendas, meta_sup)
@@ -382,106 +408,104 @@ def painel():
     df_filiais_view = filtrar_praca(df_filiais, praca)
     cards_kpi(df_filiais_view)
 
-    rotulos_abas = [
-        ":material/storefront: Filiais",
-        ":material/factory: Fornecedores",
-        ":material/supervisor_account: Gerentes",
-        ":material/groups: Supervisores",
-        ":material/event_busy: Produtos a vencer",
-    ]
-    if ABA_RCA_ATIVA:
-        rotulos_abas.append(":material/badge: RCA")
-    abas = st.tabs(rotulos_abas, key="aba_ativa")
-    tab_filial, tab_forn, tab_ger, tab_sup, tab_prod = abas[:5]
+    chaves_abas = [chave for chave, ativa in ABAS_ATIVAS.items() if ativa]
+    if not chaves_abas:
+        st.info("Todas as abas estão desativadas em `ABAS_ATIVAS`.")
+        return
+    abas = dict(zip(chaves_abas, st.tabs([ROTULO_ABA[c] for c in chaves_abas], key="aba_ativa")))
 
-    with tab_filial:
-        if praca == TODAS:
-            st.altair_chart(grafico_atingimento(df_filiais, "Filial"), width='stretch')
-        tabela(
-            com_ranking(df_filiais_view, ['% Atingimento', 'Valor Pedido']),
-            ["Pos.", "Filial", "Meta", "Valor Pedido", "Valor Venda", "% Atingimento"],
-        )
-
-    with tab_forn:
-        # Opções vêm da base inteira para a seleção continuar válida ao trocar de filial
-        fornecedores = sorted(set(df_forn['Fornecedor']) - {'Outros fornecedores'}) + ['Outros fornecedores']
-        selecionados = st.multiselect(
-            "Fornecedor",
-            options=fornecedores,
-            placeholder="Todos os fornecedores",
-            key="filtro_fornecedor",
-        )
-
-        df_forn_view = filtrar_praca(df_forn, praca)
-        if selecionados:
-            df_forn_view = df_forn_view[df_forn_view['Fornecedor'].isin(selecionados)]
-
-        if df_forn_view.empty:
-            st.info("Nenhum dos fornecedores selecionados tem meta ou venda nesta filial.")
-        else:
-            consolidado = consolidar_por_fornecedor(df_forn_view)
-            st.altair_chart(grafico_atingimento(consolidado, "Fornecedor"), width='stretch')
-
-            st.markdown("**Por filial**" if praca == TODAS else f"**{rotulo_praca(praca)}**")
+    if "filiais" in abas:
+        with abas["filiais"]:
+            if praca == TODAS:
+                st.altair_chart(grafico_atingimento(df_filiais, "Filial"), width='stretch')
             tabela(
-                com_ranking(df_forn_view, ['% Atingimento', 'Valor Pedido']),
-                ["Pos.", "Filial", "Grupo", "Fornecedor", "Meta", "Valor Pedido", "Valor Venda", "% Atingimento"],
+                com_ranking(df_filiais_view, ['% Atingimento', 'Valor Pedido']),
+                ["Pos.", "Filial", "Meta", "Valor Pedido", "Valor Venda", "% Atingimento"],
             )
 
-    with tab_ger:
-        df_ger_view = com_ranking(filtrar_praca(df_ger, praca), ['% Atingimento', 'Valor Pedido'])
-        if df_ger_view.empty:
-            st.info("Nenhum gerente com meta cadastrada para esta filial.")
-        else:
-            st.altair_chart(grafico_atingimento(df_ger_view, "Gerente"), width='stretch')
-            tabela(
-                df_ger_view,
-                ["Pos.", "Filial", "Cód. Ger", "Gerente", "Meta", "Valor Pedido", "Valor Venda", "% Atingimento"],
-                {"Cód. Ger": st.column_config.TextColumn("Código")},
+    if "fornecedores" in abas:
+        with abas["fornecedores"]:
+            
+            fornecedores = sorted(set(df_forn['Fornecedor']) - {'Outros fornecedores'}) + ['Outros fornecedores']
+            selecionados = st.multiselect(
+                "Fornecedor",
+                options=fornecedores,
+                placeholder="Todos os fornecedores",
+                key="filtro_fornecedor",
             )
-        st.caption(
-            "O pedido de cada gerente soma todas as filiais em que ele vendeu; "
-            "o filtro de filial usa a filial do cadastro de meta. "
-            f"Vendas do fornecedor {', '.join(sorted(FORNECEDORES_FORA_GERENTE))} não entram nesta aba."
-        )
-        if not pedido_ger_sem_meta.empty:
-            codigos = ", ".join(pedido_ger_sem_meta.index)
+
+            df_forn_view = filtrar_praca(df_forn, praca)
+            if selecionados:
+                df_forn_view = df_forn_view[df_forn_view['Fornecedor'].isin(selecionados)]
+
+            if df_forn_view.empty:
+                st.info("Nenhum dos fornecedores selecionados tem meta ou venda nesta filial.")
+            else:
+                consolidado = consolidar_por_fornecedor(df_forn_view)
+                st.altair_chart(grafico_atingimento(consolidado, "Fornecedor"), width='stretch')
+
+                st.markdown("**Por filial**" if praca == TODAS else f"**{rotulo_praca(praca)}**")
+                tabela(
+                    com_ranking(df_forn_view, ['% Atingimento', 'Valor Pedido']),
+                    ["Pos.", "Filial", "Grupo", "Fornecedor", "Meta", "Valor Pedido", "Valor Venda", "% Atingimento"],
+                )
+
+    if "gerentes" in abas:
+        with abas["gerentes"]:
+            df_ger_view = com_ranking(filtrar_praca(df_ger, praca), ['% Atingimento', 'Valor Pedido'])
+            if df_ger_view.empty:
+                st.info("Nenhum gerente com meta cadastrada para esta filial.")
+            else:
+                st.altair_chart(grafico_atingimento(df_ger_view, "Gerente"), width='stretch')
+                tabela(
+                    df_ger_view,
+                    ["Pos.", "Filial", "Cód. Ger", "Gerente", "Meta", "Valor Pedido", "Valor Venda", "% Atingimento"],
+                    {"Cód. Ger": st.column_config.TextColumn("Código")},
+                )
             st.caption(
-                f":material/info: {format_moeda_br(pedido_ger_sem_meta.sum())} em pedidos de gerentes "
-                f"sem meta cadastrada (códigos {codigos}) não entram nesta aba."
+                "O pedido de cada gerente soma todas as filiais em que ele vendeu; "
+                "o filtro de filial usa a filial do cadastro de meta. "
+                f"Vendas do fornecedor {', '.join(sorted(FORNECEDORES_FORA_GERENTE))} não entram nesta aba."
             )
+            if not pedido_ger_sem_meta.empty:
+                codigos = ", ".join(pedido_ger_sem_meta.index)
+                st.caption(
+                    f":material/info: {format_moeda_br(pedido_ger_sem_meta.sum())} em pedidos de gerentes "
+                    f"sem meta cadastrada (códigos {codigos}) não entram nesta aba."
+                )
 
-    with tab_sup:
-        df_sup_view = com_ranking(filtrar_praca(df_sup, praca), ['% Atingimento', 'Valor Pedido'])
-        if df_sup_view.empty:
-            st.info("Nenhum supervisor com meta cadastrada para esta filial.")
-        else:
-            st.altair_chart(grafico_atingimento(df_sup_view, "Supervisor"), width='stretch')
-            tabela(
-                df_sup_view,
-                ["Pos.", "Filial", "Cód. Sup", "Supervisor", "Meta", "Valor Pedido", "Valor Venda", "% Atingimento"],
-                {"Cód. Sup": st.column_config.TextColumn("Código")},
-            )
+    if "supervisores" in abas:
+        with abas["supervisores"]:
+            df_sup_view = com_ranking(filtrar_praca(df_sup, praca), ['% Atingimento', 'Valor Pedido'])
+            if df_sup_view.empty:
+                st.info("Nenhum supervisor com meta cadastrada para esta filial.")
+            else:
+                st.altair_chart(grafico_atingimento(df_sup_view, "Supervisor"), width='stretch')
+                tabela(
+                    df_sup_view,
+                    ["Pos.", "Filial", "Cód. Sup", "Supervisor", "Meta", "Valor Pedido", "Valor Venda", "% Atingimento"],
+                    {"Cód. Sup": st.column_config.TextColumn("Código")},
+                )
 
-    with tab_prod:
-        aba_produtos(df_prod, praca)
+    if "produtos" in abas:
+        with abas["produtos"]:
+            aba_produtos(df_prod, pre_vencidos, praca)
 
-    if ABA_RCA_ATIVA:
-        with abas[5]:
+    if "rca" in abas:
+        with abas["rca"]:
             aba_rca(df_rca, praca)
 
 
-def aba_produtos(df_prod, praca):
-    limite = VALIDADE_LIMITE.strftime("%d/%m/%Y")
+def aba_produtos(df_prod, pre_vencidos, praca):
     df_view = com_ranking(filtrar_praca(df_prod, praca), ['Valor Venda', 'Valor Pedido'])
+    itens_lista = len(filtrar_praca(pre_vencidos, praca))
     if df_view.empty:
-        st.info(f"Nenhum produto com validade até {limite} vendido nesta filial.")
+        st.info(f"Nenhum dos {itens_lista} itens da lista de pré-vencidos teve venda nesta filial ainda.")
     else:
-        vencidos = int((df_view['Validade'] < pd.Timestamp.today().normalize()).sum())
         st.markdown(
-            f"**{df_view['Cód. Prod'].nunique()}** produtos com validade até {limite} · "
+            f"**{len(df_view)} de {itens_lista}** itens da lista de pré-vencidos já tiveram venda · "
+            f"pedido **{format_moeda_br(df_view['Valor Pedido'].sum())}** · "
             f"faturado **{format_moeda_br(df_view['Valor Venda'].sum())}**"
-            + (f" · **{vencidos}** já vencidos" if vencidos else "")
         )
         tabela(
             df_view,
@@ -492,8 +516,9 @@ def aba_produtos(df_prod, praca):
             },
         )
     st.caption(
-        f"Considera só vendas com validade até {limite}; itens sem validade preenchida na base não aparecem. "
-        "Quando o mesmo produto tem mais de um lote, mostra a validade mais próxima."
+        f"Mostra só os produtos da lista `{ARQ_PRE_VENCIDOS.name}` na filial em que foram listados. "
+        "A validade vem da base de vendas e fica em branco quando não está preenchida; "
+        "com mais de um lote, mostra a mais próxima."
     )
 
 
