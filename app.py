@@ -28,8 +28,8 @@ ARQ_PRE_VENCIDOS = DATA_DIR / "produtos_filial_pre_vencido.xlsx"
 ABAS_ATIVAS = {
     "filiais": True,
     "fornecedores": True,
-    "gerentes": False,
-    "supervisores": False,
+    "gerentes": True,
+    "supervisores": True,
     "produtos": False,
     "rca": False,
 }
