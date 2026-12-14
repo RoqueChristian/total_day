@@ -209,8 +209,15 @@ def _renomear_valores(df):
 
 
 def apurar_fornecedores(vendas, meta_forn):
-    
-    foco = meta_forn.loc[meta_forn['codfornec'] != OUTROS, ['praca', 'codfornec']].assign(foco=True)
+    # Uma linha por filial + fornecedor: se a planilha repetir o par (ex.: OUTROS em HB e
+    # em FARMA), as metas são somadas; senão o pedido seria contado uma vez por linha.
+    meta_forn = (
+        meta_forn.groupby(['praca', 'codfornec'], as_index=False)
+        .agg(fornecedor=('fornecedor', 'first'),
+             grupo=('grupo', lambda g: '/'.join(sorted(g.unique()))),
+             meta=('meta', 'sum'))
+    )
+    foco =meta_forn.loc[meta_forn['codfornec'] != OUTROS, ['praca', 'codfornec']].assign(foco=True)
     vendas = vendas.merge(foco, on=['praca', 'codfornec'], how='left')
     vendas['codfornec_apurado'] = np.where(vendas['foco'].notna(), vendas['codfornec'], OUTROS)
 
