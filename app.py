@@ -27,7 +27,7 @@ ARQ_META_RCA = DATA_DIR / "meta_rca.xlsx"
 ARQ_PRE_VENCIDOS = DATA_DIR / "produtos_filial_pre_vencido.xlsx"
 ABAS_ATIVAS = {
     "filiais": True,
-    "fornecedores": True,
+    "fornecedores": False,
     "gerentes": True,
     "supervisores": True,
     "produtos": False,
@@ -121,12 +121,15 @@ def _mtime_se_ativa(aba, arquivo):
 @st.cache_data(max_entries=2)
 def load_data(mtime_vendas, mtime_meta_forn, mtime_meta_sup, mtime_meta_ger, mtime_meta_rca, mtime_pre_vencidos):
     
-    # Vendas e meta de fornecedor alimentam os cards e as abas Filiais/Fornecedores: sempre lidas.
+    # Vendas e meta de gerente alimentam os cards e a aba Filiais: sempre lidas.
     vendas = pd.read_excel(ARQ_VENDAS)
-    meta_forn = pd.read_excel(ARQ_META_FORN, sheet_name=ABA_META_FORN)
+    meta_ger = pd.read_excel(ARQ_META_GER)
     # As demais só são lidas se a aba que as usa estiver ativa (o arquivo pode nem existir).
+    if ABAS_ATIVAS["fornecedores"]:
+        meta_forn = pd.read_excel(ARQ_META_FORN, sheet_name=ABA_META_FORN)
+    else:
+        meta_forn = pd.DataFrame(columns=['cod_filial', 'cod_fornecedor', 'fornecedor', 'grupo', 'meta'])
     meta_sup = _ler_se_ativa("supervisores", ARQ_META_SUP, ['cod_filial', 'cod_supervisor', 'supervisores', 'meta supervisão'])
-    meta_ger = _ler_se_ativa("gerentes", ARQ_META_GER, ['cod_filial', 'cod_gerente', 'gerente', 'meta gerente'])
     meta_rca = _ler_se_ativa("rca", ARQ_META_RCA, ['cod_filial', 'cod_rca', 'nm_rca', 'meta_rca'])
     pre_vencidos = _ler_se_ativa("produtos", ARQ_PRE_VENCIDOS, ['uf_filial', 'cod_prod'])
 
@@ -226,9 +229,9 @@ def apurar_fornecedores(vendas, meta_forn):
     return df.rename(columns={'grupo': 'Grupo', 'fornecedor': 'Fornecedor', 'codfornec': 'Cód. Forn'})
 
 
-def apurar_filiais(vendas, meta_forn):
-    # Meta da filial = soma das metas dos fornecedores da praça (meta fornecedor filial.xlsx)
-    meta = meta_forn.groupby('praca')['meta'].sum()
+def apurar_filiais(vendas, meta_ger):
+    # Meta da filial = soma das metas dos gerentes da praça (meta_gerente.xlsx)
+    meta = meta_ger.groupby('praca')['meta'].sum()
     apurado = vendas.groupby('praca')[COLUNAS_VALOR].sum()
     df = pd.concat([meta, apurado], axis=1).fillna(0).reset_index()
     df = _atingimento(_renomear_valores(df))
@@ -375,14 +378,14 @@ def painel():
         mtime_vendas = ARQ_VENDAS.stat().st_mtime
         vendas, meta_forn, meta_sup, meta_ger, meta_rca, pre_vencidos = load_data(
             mtime_vendas,
-            ARQ_META_FORN.stat().st_mtime,
+            _mtime_se_ativa("fornecedores", ARQ_META_FORN),
             _mtime_se_ativa("supervisores", ARQ_META_SUP),
-            _mtime_se_ativa("gerentes", ARQ_META_GER),
+            ARQ_META_GER.stat().st_mtime,
             _mtime_se_ativa("rca", ARQ_META_RCA),
             _mtime_se_ativa("produtos", ARQ_PRE_VENCIDOS),
         )
         df_rca = apurar_rcas(vendas, meta_rca)
-        df_filiais = apurar_filiais(vendas, meta_forn)
+        df_filiais = apurar_filiais(vendas, meta_ger)
         df_prod = apurar_produtos_vencimento(vendas, pre_vencidos)
         df_forn = apurar_fornecedores(vendas, meta_forn)
         df_ger, pedido_ger_sem_meta = apurar_gerentes(vendas, meta_ger)
