@@ -27,7 +27,7 @@ ARQ_META_RCA = DATA_DIR / "meta_rca.xlsx"
 ARQ_PRE_VENCIDOS = DATA_DIR / "produtos_filial_pre_vencido.xlsx"
 ABAS_ATIVAS = {
     "filiais": True,
-    "fornecedores": False,
+    "fornecedores": True,
     "gerentes": True,
     "supervisores": True,
     "produtos": False,
